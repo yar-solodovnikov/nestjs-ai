@@ -8,6 +8,10 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Trusted publishing: npm exchanges the GitHub OIDC token for a short-lived publish token
+      id-token: write
 
     steps:
       - uses: actions/checkout@v6
@@ -42,7 +46,10 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Trusted publishing needs npm 11.5.1 or later
+      - name: Update npm
+        run: npm install -g npm@latest
+
+      # No token: authenticates through the trusted publisher configured for the package on npmjs.com
       - name: Publish
         run: npm publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
