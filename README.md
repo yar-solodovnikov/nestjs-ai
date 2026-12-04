@@ -186,7 +186,8 @@ import OpenAI from 'openai'
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
         adapter: openaiAdapter(new OpenAI({ apiKey: config.get('OPENAI_API_KEY') })),
-        defaultRetries: config.get('AI_RETRIES', 3),
+        // Environment variables are strings: convert, or parse() throws a RangeError
+        defaultRetries: Number(config.get('AI_RETRIES', 3)),
       }),
     }),
   ],
@@ -239,7 +240,7 @@ export class AnalysisService {
 ```
 Your prompt
       |
-1. Zod schema converted to a text hint and appended to prompt
+1. Zod schema converted to a text hint (incl. formats, lengths, ranges) and appended to prompt
       |
 2. LLM responds (may return markdown, broken JSON, wrong types)
       |
@@ -247,10 +248,10 @@ Your prompt
       |
 4. Auto-repair malformed JSON (trailing commas, unquoted keys...)
       |
-5. Validate against Zod schema
+5. Turn ISO date strings into Date objects where the schema has z.date(), validate against Zod schema
       |
   Valid  -> return typed result
-  Invalid -> send exact Zod error back to LLM -> retry
+  Invalid -> send the previous answer and the exact Zod error back to LLM -> retry
 ```
 
 Smart retry example:
@@ -258,10 +259,17 @@ Smart retry example:
 ```
 Attempt 1: LLM returns { "age": "twenty five" }
 Zod error:  "age: Expected number, received string"
-Attempt 2: LLM receives the error -> returns { "age": 25 }
+Attempt 2: LLM receives its answer and the error -> returns { "age": 25 }
 ```
 
 Works with both zod v3 and zod v4 schemas.
+
+The schema hint includes string formats (`email`, `uuid`, `datetime`…), lengths and patterns,
+number ranges and integers, and array lengths, so the first answer is more often valid.
+`.describe()` texts are added as well.
+
+JSON has no date type: for `z.date()` the LLM is asked for an ISO 8601 string, which is turned into
+a `Date` before validation (`z.coerce.date()` works too).
 
 ### Error handling
 
@@ -286,8 +294,14 @@ Provider errors with a 4xx status (invalid API key, unknown model, bad request) 
 since they fail the same way every time. Rate limits (429), timeouts (408), conflicts (409),
 server errors and network errors are retried after a pause: `retryDelay` (default 1000 ms), doubled
 with each attempt, with jitter, up to 30 s. Invalid JSON and validation failures are retried right
-away. The OpenAI and Anthropic SDKs also retry rate limits with backoff on their own before the
-error reaches `nestjs-ai`; the Gemini SDKs do not by default.
+away. Errors from the calling code or a misconfigured client (`TypeError` such as "Cannot read
+properties of undefined", `ReferenceError`, `RangeError`) are not retried either; network failures
+of `fetch` (a `TypeError` with a `cause`) are.
+
+The OpenAI and Anthropic SDKs also retry rate limits, server and network errors with backoff on
+their own (`maxRetries`, 2 by default) before the error reaches `nestjs-ai`; the Gemini SDKs do not
+by default. The retries multiply: with the defaults one `parse()` call can send up to 3 x 3 = 9
+requests. To keep a single retry layer, create the client with `maxRetries: 0` or set `retries: 1`.
 
 When the provider answers but the answer can't be used, the adapter throws an `AiResponseError`
 (available as `AiError.cause`), which is not retried because the same request fails the same way:
@@ -312,7 +326,7 @@ import { consoleAiLogger } from 'nestjs-ai'
 AiModule.forRoot({
   adapter: openaiAdapter(new OpenAI()),
   logger: consoleAiLogger,
-  // [nestjs-ai] attempt 1 -- prompt: Extract user info...
+  // [nestjs-ai] attempt 1 — prompt: Extract user info...
   // [nestjs-ai] attempt 1 succeeded in 843ms
 })
 ```
@@ -424,8 +438,10 @@ Provider notes:
   models think by default and thinking counts toward the limit. For `claude-fable-5-1`,
   `claude-opus-5-5`, `claude-opus-5` and `claude-sonnet-5-5` the adapter enables Anthropic's
   server-side refusal fallback (`fallbacks: "default"`), so a declined request is re-run on a
-  fallback model in the same call. It is skipped for Bedrock, Vertex and Foundry clients; turn it off
-  with `anthropicAdapter(client, { refusalFallback: false })`.
+  fallback model in the same call. For other models (e.g. ones released after this version), pass
+  their ids: `anthropicAdapter(client, { refusalFallback: ['claude-…'] })`; turn it off with
+  `refusalFallback: false`. It is skipped for Bedrock, Vertex and Foundry clients, recognized by
+  class name or base URL.
 - **Gemini.** `temperature` is sent only when set: Google recommends keeping Gemini 3 models at the
   default temperature, as lower values can cause looping. `geminiAdapter` detects the SDK from the
   client: `GoogleGenAI` (`@google/genai`) or the legacy `GoogleGenerativeAI` (`@google/generative-ai`).

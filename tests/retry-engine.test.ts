@@ -361,3 +361,40 @@ describe('runWithRetry backoff', () => {
       .rejects.toBeInstanceOf(RangeError)
   })
 })
+
+describe('runWithRetry programming errors and retry feedback', () => {
+  function throwingAdapter(error: unknown): IAiAdapter & { calls: number } {
+    const adapter = {
+      calls: 0,
+      async complete(): Promise<string> { adapter.calls++; throw error },
+    }
+    return adapter
+  }
+
+  it.each([
+    ['TypeError', new TypeError("Cannot read properties of undefined (reading 'create')")],
+    ['ReferenceError', new ReferenceError('client is not defined')],
+    ['RangeError', new RangeError('Invalid array length')],
+  ])('does not retry a %s from the calling code', async (_, error) => {
+    const adapter = throwingAdapter(error)
+    const err: AiError = await runWithRetry({ retryDelay: 0, adapter, schema: UserSchema, prompt: 'test', retries: 3 })
+      .catch(e => e)
+    expect(adapter.calls).toBe(1)
+    expect(err.cause).toBe(error)
+  })
+
+  it('retries a network TypeError from fetch, which carries a cause', async () => {
+    const adapter = throwingAdapter(new TypeError('fetch failed', { cause: new Error('ECONNRESET') }))
+    await runWithRetry({ retryDelay: 0, adapter, schema: UserSchema, prompt: 'test', retries: 3 }).catch(() => {})
+    expect(adapter.calls).toBe(3)
+  })
+
+  it('shows the previous answer in the retry prompt after a validation failure', async () => {
+    const prompts: string[] = []
+    const responses = ['{"name":"John","age":"forty"}', '{"name":"John","age":40}']
+    const adapter: IAiAdapter = { async complete(prompt) { prompts.push(prompt); return responses[prompts.length - 1]! } }
+    await runWithRetry({ adapter, schema: UserSchema, prompt: 'test', retries: 2 })
+    expect(prompts[1]).toContain('Previous attempt returned invalid data: {"name":"John","age":"forty"}')
+    expect(prompts[1]).toContain('Validation error: age')
+  })
+})

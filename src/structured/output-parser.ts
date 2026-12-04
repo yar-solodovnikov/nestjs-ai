@@ -31,8 +31,16 @@ export function parseJson(raw: string): unknown {
 }
 
 function extractJson(text: string): string {
+  // A response that is valid JSON as a whole is taken as is. The bracket scan below looks for
+  // objects and arrays in prose, so it would pick `{name}` out of a JSON string "Use {name} here".
+  if (isStrictJson(text)) return text
   const fence = FENCE_OPEN_RE.exec(text)
   const body = fence ? text.slice(fence.index + fence[0].length) : text
+  if (fence) {
+    const closing = body.indexOf(FENCE)
+    const fenced = (closing >= 0 ? body.slice(0, closing) : body).trim()
+    if (isStrictJson(fenced)) return fenced
+  }
   const { segments, end, unclosed } = scan(body, Boolean(fence))
 
   // Repairing a cut-off value would silently return partial data (or a nested fragment of it).

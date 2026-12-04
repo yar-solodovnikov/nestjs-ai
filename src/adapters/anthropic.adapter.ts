@@ -10,10 +10,17 @@ const DEFAULT_MAX_TOKENS = 16000
 
 /** Server-side refusal fallback: on a policy decline the API re-runs the request on a fallback model. */
 const REFUSAL_FALLBACK_BETA = 'server-side-fallback-2026-07-01'
-/** Models that accept `fallbacks: "default"`. */
-const REFUSAL_FALLBACK_MODELS = new Set(['claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5'])
-/** The fallbacks parameter is rejected on Amazon Bedrock, Google Vertex AI and Microsoft Foundry clients. */
+/**
+ * Models known to accept `fallbacks: "default"`. Newer models can be enabled without a release of
+ * this package: `anthropicAdapter(client, { refusalFallback: ['claude-…'] })`.
+ */
+const REFUSAL_FALLBACK_MODELS: readonly string[] = ['claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5']
+/**
+ * The fallbacks parameter is rejected on Amazon Bedrock, Google Vertex AI and Microsoft Foundry.
+ * Their clients are recognized by class name and, since bundlers may rename classes, by base URL.
+ */
 const PARTNER_CLIENT_RE = /Bedrock|Vertex|Foundry/
+const PARTNER_BASE_URL_RE = /\.amazonaws\.com|aiplatform\.googleapis\.com|\.azure\.com/i
 
 export interface AnthropicAdapterOptions {
   model?: string
@@ -27,10 +34,15 @@ export interface AnthropicAdapterOptions {
   /**
    * Enables Anthropic's server-side refusal fallback (`fallbacks: "default"`, beta
    * `server-side-fallback-2026-07-01`) for models that support it: if the model declines the request, the
-   * API re-runs it on a fallback model within the same call. Default: true. Applied only to the
-   * first-party Anthropic client; Bedrock, Vertex and Foundry clients do not support it.
+   * API re-runs it on a fallback model within the same call. Applied only to the first-party
+   * Anthropic client; Bedrock, Vertex and Foundry clients do not support it.
+   *
+   * - `true` (default): for the models known to support it (claude-fable-5-1, claude-opus-5-5,
+   *   claude-opus-5, claude-sonnet-5-5).
+   * - an array of model ids: for these models instead, e.g. a model released after this version.
+   * - `false`: never.
    */
-  refusalFallback?: boolean
+  refusalFallback?: boolean | readonly string[]
 }
 
 /**
@@ -85,8 +97,11 @@ export function anthropicAdapter(
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function useRefusalFallback(client: any, model: string, defaults: AnthropicAdapterOptions): boolean {
-  if (defaults.refusalFallback === false) return false
-  if (!REFUSAL_FALLBACK_MODELS.has(model)) return false
+  const setting = defaults.refusalFallback ?? true
+  if (setting === false) return false
+  const models = setting === true ? REFUSAL_FALLBACK_MODELS : setting
+  if (!models.includes(model)) return false
   if (typeof client?.beta?.messages?.create !== 'function') return false
-  return !PARTNER_CLIENT_RE.test(String(client?.constructor?.name ?? ''))
+  if (PARTNER_CLIENT_RE.test(String(client?.constructor?.name ?? ''))) return false
+  return !PARTNER_BASE_URL_RE.test(String(client?.baseURL ?? ''))
 }

@@ -218,3 +218,68 @@ describe('zodToPrompt wrapper and catch-all types', () => {
     expect(prompt).toContain('"b": number')
   })
 })
+
+describe('zodToPrompt descriptions and constraints', () => {
+  const v4 = (schema: unknown): ZodTypeAny => schema as ZodTypeAny
+
+  it('prints a description once when zod v3 copies it into .optional()', () => {
+    const prompt = zodToPrompt(z.object({ name: z.string().describe('full name').optional() }))
+    expect(prompt).toContain('"name": "string" (full name) (optional, may be omitted)')
+    expect(prompt.match(/full name/g)).toHaveLength(1)
+  })
+
+  it('still prints a description set on the wrapper itself', () => {
+    const prompt = zodToPrompt(z.object({ name: z.string().optional().describe('full name') }))
+    expect(prompt.match(/full name/g)).toHaveLength(1)
+  })
+
+  it('describes zod v3 string formats and lengths', () => {
+    const prompt = zodToPrompt(z.object({
+      email: z.string().email(),
+      code: z.string().min(2).max(5).regex(/^[A-Z]+$/),
+      at: z.string().datetime(),
+    }))
+    expect(prompt).toContain('"email": "string" (format: email)')
+    expect(prompt).toContain('"code": "string" (min length 2; max length 5; pattern /^[A-Z]+$/)')
+    expect(prompt).toContain('"at": "string" (format: ISO 8601 date-time)')
+  })
+
+  it('describes zod v3 number constraints', () => {
+    const prompt = zodToPrompt(z.object({ age: z.number().int().min(0).lt(150), price: z.number().positive() }))
+    expect(prompt).toContain('"age": number (integer; >= 0; < 150)')
+    expect(prompt).toContain('"price": number (> 0)')
+  })
+
+  it('describes zod v3 array lengths', () => {
+    expect(zodToPrompt(z.object({ tags: z.array(z.string()).min(1).max(3) })))
+      .toContain('"tags": ["string"] (at least 1 items; at most 3 items)')
+  })
+
+  it('describes zod v4 string formats, lengths and patterns', () => {
+    const prompt = zodToPrompt(v4(z4.object({
+      email: z4.email(),
+      id: z4.string().uuid(),
+      code: z4.string().min(2).max(5).regex(/^[A-Z]+$/),
+      at: z4.iso.datetime(),
+    })))
+    expect(prompt).toContain('"email": "string" (format: email)')
+    expect(prompt).toContain('"id": "string" (format: uuid)')
+    expect(prompt).toContain('"code": "string" (min length 2; max length 5; pattern /^[A-Z]+$/)')
+    expect(prompt).toContain('"at": "string" (format: ISO 8601 date-time)')
+  })
+
+  it('describes zod v4 number and array constraints', () => {
+    const prompt = zodToPrompt(v4(z4.object({
+      age: z4.number().int().min(0).lt(150),
+      count: z4.int(),
+      tags: z4.array(z4.string()).length(2),
+    })))
+    expect(prompt).toContain('"age": number (integer; >= 0; < 150)')
+    expect(prompt).toContain('"count": number (integer)')
+    expect(prompt).toContain('"tags": ["string"] (exactly 2 items)')
+  })
+
+  it('does not list transformations as constraints', () => {
+    expect(zodToPrompt(z.object({ name: z.string().trim().toLowerCase() }))).toContain('"name": "string"\n')
+  })
+})

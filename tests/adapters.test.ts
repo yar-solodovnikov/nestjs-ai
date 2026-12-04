@@ -283,6 +283,36 @@ describe('anthropicAdapter', () => {
       expect(create.mock.calls[0]![0]).not.toHaveProperty('fallbacks')
     })
 
+    it('can be enabled for other models with a list of model ids', async () => {
+      const client = firstPartyClient()
+      const adapter = anthropicAdapter(client, { model: 'claude-fable-9', refusalFallback: ['claude-fable-9'] })
+      await adapter.complete('test')
+      expect(client.beta.messages.create).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-fable-9', fallbacks: 'default' }))
+      await adapter.complete('test', { model: 'claude-opus-5-5' })
+      expect(client.messages.create).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-opus-5-5' }))
+      expect(client.beta.messages.create).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+      'https://bedrock-runtime.us-east-1.amazonaws.com',
+      'https://us-east5-aiplatform.googleapis.com/v1',
+      'https://aiplatform.googleapis.com/v1',
+      'https://my-resource.services.ai.azure.com/anthropic/',
+    ])('is not used for a partner client recognized by its base URL %s', async baseURL => {
+      const client = { ...firstPartyClient(), baseURL }
+      await anthropicAdapter(client).complete('test')
+      expect(client.beta.messages.create).not.toHaveBeenCalled()
+      expect(client.messages.create).toHaveBeenCalledOnce()
+    })
+
+    it('is used for the first-party base URL and custom proxies', async () => {
+      for (const baseURL of ['https://api.anthropic.com', 'https://llm-proxy.example.com']) {
+        const client = { ...firstPartyClient(), baseURL }
+        await anthropicAdapter(client).complete('test')
+        expect(client.beta.messages.create).toHaveBeenCalledOnce()
+      }
+    })
+
     it('is not used for Bedrock, Vertex or Foundry clients', async () => {
       for (const name of ['AnthropicBedrockMantle', 'AnthropicVertex', 'AnthropicFoundry']) {
         const client = Object.assign(Object.create({ constructor: { name } }), firstPartyClient())
