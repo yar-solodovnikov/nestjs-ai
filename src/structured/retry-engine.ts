@@ -2,6 +2,7 @@
 import type { IAiAdapter, AdapterCallOptions } from '../adapters/adapter.interface'
 import type { AiLogger } from '../ai.logger'
 import { parseJson } from './output-parser'
+import { reviveDates } from './revive-dates'
 import { zodToPrompt } from './zod-to-prompt'
 
 export class AiError extends Error {
@@ -57,10 +58,21 @@ const RETRYABLE_CLIENT_STATUSES = new Set([HTTP_REQUEST_TIMEOUT, HTTP_CONFLICT, 
  */
 function isRetryableAdapterError(error: unknown): boolean {
   if ((error as { retryable?: unknown } | null)?.retryable === false) return false
+  if (isProgrammingError(error)) return false
   const status = (error as { status?: unknown } | null)?.status
   if (typeof status !== 'number') return true
   if (status >= HTTP_CLIENT_ERROR_MIN && status < HTTP_SERVER_ERROR_MIN) return RETRYABLE_CLIENT_STATUSES.has(status)
   return true
+}
+
+/**
+ * A bug in the calling code or a misconfigured client (e.g. the client class passed instead of an
+ * instance: "Cannot read properties of undefined") fails the same way on every attempt.
+ * Network failures in Node's fetch are TypeErrors too ("fetch failed"), but they carry a `cause`.
+ */
+function isProgrammingError(error: unknown): boolean {
+  if (error instanceof ReferenceError || error instanceof RangeError) return true
+  return error instanceof TypeError && error.cause === undefined
 }
 
 /** Exponential backoff with "equal jitter": between half and the full doubled delay. */
@@ -141,7 +153,7 @@ export async function runWithRetry<T extends ZodTypeAny>(
     }
 
     // Step 3: validate against the Zod schema
-    const result = schema.safeParse(parsed)
+    const result = schema.safeParse(reviveDates(schema, parsed))
 
     if (result.success) {
       logger?.onResponse?.({ prompt: options.prompt, attempt, durationMs: Date.now() - start, success: true })
@@ -160,7 +172,9 @@ export async function runWithRetry<T extends ZodTypeAny>(
       onRetry?.(attempt, validationError)
       logger?.onRetry?.(attempt, validationError)
       const zodErrorPreview = lastZodError.slice(0, MAX_ZOD_ERROR_IN_PROMPT)
-      prompt = `${options.prompt}\n\n${schemaHint}\n\nPrevious attempt returned invalid data.\nValidation error: ${zodErrorPreview}\nPlease fix and return only valid JSON.`
+      // Each attempt is a fresh request: show the LLM what it answered so it can fix that answer.
+      const rawPreview = raw.slice(0, MAX_RAW_IN_PROMPT)
+      prompt = `${options.prompt}\n\n${schemaHint}\n\nPrevious attempt returned invalid data: ${rawPreview}\nValidation error: ${zodErrorPreview}\nPlease fix and return only valid JSON.`
     }
   }
 
