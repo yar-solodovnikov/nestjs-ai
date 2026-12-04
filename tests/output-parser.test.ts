@@ -126,3 +126,17 @@ See {"x":1}`)).toBe(42)
     expect(parseJson("Here: {'name':'John', tags:['a',],}")).toEqual({ name: 'John', tags: ['a'] })
   })
 })
+
+describe('parseJson with a whole-response JSON value', () => {
+  it('returns a JSON string that contains braces as is', () => {
+    expect(parseJson('"Use {name} here"')).toBe('Use {name} here')
+  })
+
+  it('returns a JSON string with brackets inside a code block', () => {
+    expect(parseJson('```json\n"see [1] and {x}"\n```')).toBe('see [1] and {x}')
+  })
+
+  it('takes a complete JSON array that holds objects as a whole', () => {
+    expect(parseJson('[{"a":1},{"a":22}]')).toEqual([{ a: 1 }, { a: 22 }])
+  })
+})
